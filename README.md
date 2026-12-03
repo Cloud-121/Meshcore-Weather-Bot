@@ -112,6 +112,9 @@ To turn region codes off everywhere, set `"region_codes": false` in `config.json
 `#fishing`, whatever region they carry or none, never sends the region notice, and
 forces unscoped flood delivery for all outgoing messages, exactly as API replies
 already do. `fishing_region` is ignored and its scope is not probed at startup.
+Starting the bot with `--no-region-codes` turns them off for a single run without
+editing the config. Either way a restart is needed, so turn them back on when you are
+done.
 
 MeshCore's app saves the sending region scope per channel, while each RF packet
 carries message-dependent transport codes. The bot checks the first transport code
@@ -252,7 +255,8 @@ python weatherbot.py --config config.json --simulate "fish moon 70357" --channel
 `--channel` is a configured channel name or `dm` (default `fishing`). `--region` defaults
 to the region that channel requires; pass another region, or `none`, to check that the
 message is ignored. The exit status is 0 when the bot would reply, 1 when it would ignore
-the message, and 2 when the channel is not configured.
+the message, and 2 when the channel is not configured. `--no-region-codes` works here
+too: the header ends with `regions off` and replies show flood scope `*`.
 
 Run the unit tests:
 

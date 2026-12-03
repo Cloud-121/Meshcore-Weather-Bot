@@ -6,7 +6,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from meshcore import EventType
 
@@ -1870,6 +1870,126 @@ class FishingChannelTests(unittest.IsolatedAsyncioTestCase):
                     path.write_text(json.dumps({**base, **changes}), encoding="utf-8")
                     with self.assertRaisesRegex(SystemExit, error):
                         weatherbot.load_config(path)
+
+
+class NoRegionCodesTests(unittest.IsolatedAsyncioTestCase):
+    BASE = {"noaa_user_agent": "weatherbot-tests (tests@example.com)"}
+
+    def make_bot(self, directory, **changes):
+        return weatherbot.WeatherBot(
+            make_config(Path(directory) / "state.json", **changes),
+            weather=FakeAlertWeather(),
+        )
+
+    def write_config(self, directory, **changes):
+        path = Path(directory) / "config.json"
+        values = {**self.BASE, "state_file": str(Path(directory) / "state.json"), **changes}
+        path.write_text(json.dumps(values), encoding="utf-8")
+        return path
+
+    def test_parse_args_flag(self):
+        self.assertTrue(weatherbot.parse_args(["--config", "x", "--no-region-codes"]).no_region_codes)
+        self.assertFalse(weatherbot.parse_args(["--config", "x"]).no_region_codes)
+
+    def test_main_passes_flag_to_normal_run(self):
+        for in_file, flag, expected in (
+            (True, True, False),
+            (False, True, False),
+            (False, False, False),
+            (True, False, True),
+        ):
+            with self.subTest(in_file=in_file, flag=flag), tempfile.TemporaryDirectory() as directory:
+                path = self.write_config(directory, region_codes=in_file)
+                seen = []
+
+                def factory(config, seen=seen):
+                    seen.append(config.region_codes)
+                    bot = MagicMock()
+                    bot.run_forever = AsyncMock()
+                    return bot
+
+                argv = ["--config", str(path)] + (["--no-region-codes"] if flag else [])
+                with patch.object(weatherbot, "WeatherBot", factory):
+                    self.assertEqual(weatherbot.main(argv), 0)
+                self.assertEqual(seen, [expected])
+
+    def test_main_simulate_with_flag(self):
+        real = weatherbot.WeatherBot
+
+        def factory(config):
+            return real(config, weather=FakeFishingWeather(), fishing=FakeFishing(),
+                        radar=AsyncMock())
+
+        for flag in (True, False):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
+                path = self.write_config(directory, fishing_channel_index=4)
+                output = []
+                argv = ["--config", str(path), "--simulate", "fish 70357",
+                        "--channel", "fishing", "--region", "none"]
+                if flag:
+                    argv.append("--no-region-codes")
+                level = weatherbot.LOG.level
+                self.addCleanup(weatherbot.LOG.setLevel, level)
+                with patch.object(weatherbot, "WeatherBot", factory), patch(
+                    "builtins.print",
+                    lambda *args, **_kw: output.append(" ".join(map(str, args))),
+                ):
+                    code = weatherbot.main(argv)
+                text = "\n".join(output)
+                if flag:
+                    self.assertEqual(code, 0)
+                    self.assertIn("regions off", text)
+                    self.assertIn("reply on #fishing (channel 4), flood scope *", text)
+                else:
+                    # Region-less on #fishing gets the region notice, sent regionally.
+                    self.assertEqual(code, 0)
+                    self.assertNotIn("regions off", text)
+                    self.assertIn("flood scope #us-la-msy", text)
+
+    def test_config_region_codes_guards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(weatherbot.load_config(self.write_config(directory)).region_codes)
+            self.assertFalse(
+                weatherbot.load_config(self.write_config(directory, region_codes=False)).region_codes
+            )
+            for value in ("false", 0, None):
+                with self.subTest(value=value):
+                    path = self.write_config(directory, region_codes=value)
+                    with self.assertRaisesRegex(SystemExit, "region_codes must be true or false"):
+                        weatherbot.load_config(path)
+
+    async def test_startup_sets_no_regional_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bot = self.make_bot(directory, region_codes=False, fishing_channel_index=4)
+            commands = FakeSetupCommands()
+            original = commands.get_channel
+
+            async def get_channel(index):
+                event = await original(index)
+                if index == 4:
+                    event.payload["channel_name"] = "#fishing"
+                return event
+
+            commands.get_channel = get_channel
+            await bot._prepare_mesh(FakeMesh(commands))
+        self.assertEqual(commands.scope_calls[:2], ["*", None])
+        self.assertNotIn("#us-la-msy", commands.scope_calls)
+        self.assertNotIn("#us-gc", commands.scope_calls)
+
+    async def test_alert_and_unscoped_ping_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bot = self.make_bot(directory, region_codes=False, alert_zip_codes=["60601"])
+            commands = FakeSetupCommands()
+            mesh = FakeMesh(commands)
+            self.assertEqual(await bot.poll_alerts(mesh), 1)
+            sent = len(commands.channel_messages)
+            self.assertGreater(sent, 0)
+            self.assertEqual(commands.sent_scopes, ["*"] * sent)
+            self.assertTrue(await bot.handle_message(mesh, weatherbot.InboundMessage(
+                "Alice: ping", channel_index=2, sender_timestamp=100, region=None,
+            )))
+            self.assertGreater(len(commands.channel_messages), sent)
+            self.assertEqual(commands.sent_scopes, ["*"] * len(commands.channel_messages))
 
 
 class SimulateTests(unittest.IsolatedAsyncioTestCase):

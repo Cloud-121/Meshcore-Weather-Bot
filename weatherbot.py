@@ -2816,6 +2816,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="with --simulate: region the message carries; default is the region "
         "the channel requires, and 'none' sends it unscoped",
     )
+    parser.add_argument(
+        "--no-region-codes",
+        action="store_true",
+        help="turn region codes off for this run: accept commands from any region "
+        "and send unscoped (overrides region_codes in the config; also applies to "
+        "--simulate)",
+    )
     return parser.parse_args(argv)
 
 
@@ -2947,7 +2954,8 @@ async def simulate_message(
                 received_at=now, sender_timestamp=int(now.timestamp()),
             )
             where = f"#{channel.lstrip('#')} (channel {index})"
-        print(f"=== {text!r} on {where}, region {region or 'none'} ===", flush=True)
+        print(f"=== {text!r} on {where}, region {region or 'none'}"
+              f"{'' if config.region_codes else ', regions off'} ===", flush=True)
         try:
             handled = await bot.handle_message(mesh, message)
         finally:
@@ -2968,6 +2976,8 @@ async def _true() -> bool:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     config = load_config(Path(args.config))
+    if args.no_region_codes:
+        config = replace(config, region_codes=False)
     logging.basicConfig(
         level=getattr(logging, config.log_level, logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
